@@ -285,7 +285,11 @@ window.TAXI_CFG = {
 
 <script>
 /* =====================================================================================
- * TAXI SHARM — SETTLEMENT PORTAL  ·  v26.28  (needs engine v25.31)
+ * TAXI SHARM — SETTLEMENT PORTAL  ·  v26.29  (needs engine v25.32)
+ *
+ *  (v26.29) OPTIONAL CC on the eNovate email (approval request and advice note). The box
+ *  has a CC line under Send to; blank sends no CC. It is checked before sending and the
+ *  engine remembers the last CC used and offers it next time.
  *
  *  (v26.28) MANUAL TOP-UP on Payment Links, beside Import: a date, a driver from the book and
  *  the link amount (fee inside, as always). The box works the fee out for the date (2.00 from
@@ -2846,7 +2850,11 @@ window.TAXI_CFG = {
         '<span style="font-size:13px;margin-left:8px">EGP</span></div></div><div class="mb">' +
         '<div class="frm"><div class="fld"><label>Send to</label>' +
         '<input id="rmTo" type="text" style="width:300px" value="' + esc(v.to || '') +
-        '" placeholder="name@company.com"></div></div>' +
+        '" placeholder="name@company.com"></div>' +
+        '<div class="fld"><label>CC <span style="font-weight:400;color:' + C.muted +
+        '">(optional)</span></label>' +
+        '<input id="rmCc" type="text" style="width:300px;max-width:100%" value="' +
+        esc(v.cc || '') + '" placeholder="leave empty for no CC"></div></div>' +
         (pre
           ? '<p class="note">' + ic('info') + '<span>Sends the sheet of <b>which drivers ' +
             'paid</b> and <b>what eNovate is owed</b> — it says clearly that nothing has ' +
@@ -2855,8 +2863,8 @@ window.TAXI_CFG = {
           : '<p class="note">' + ic('info') + '<span>The advice note for a transfer already ' +
             'logged. Two sheets attached. <b>Sending this does not touch the approval ' +
             'stamp</b> for the day.</span></p>') +
-        '<p class="note">' + ic('info') + '<span>Commas for several addresses. Sending again ' +
-        'is safe.</span></p></div>' +
+        '<p class="note">' + ic('info') + '<span>Commas for several addresses. The CC is ' +
+        'remembered for next time. Sending again is safe.</span></p></div>' +
         '<div class="mf"><button class="btn btn-ghost" data-act="closemodal">Cancel</button>' +
         '<button class="btn btn-accent" data-act="remitsend" data-day="' + esc(v.day) + '"' +
         (S.acting ? ' disabled' : '') + '>' + ic('send') +
@@ -6651,23 +6659,35 @@ window.TAXI_CFG = {
           S.modal = { kind: 'remit', ok: true, day: rd,
             net: Number(actEl.getAttribute('data-net')) || 0,
             wired: isWired,
-            to: (S.data && S.data.settings && S.data.settings.emailTo) || '' };
+            to: (S.data && S.data.settings && S.data.settings.emailTo) || '',
+            cc: (S.data && S.data.settings && S.data.settings.enovCc) || '' };
           render();
           return;
         }
         if (a === 'remitsend') {
           var rto = q('rmTo') ? q('rmTo').value.trim() : '';
           if (!rto) { toast('Type an address to send to.', 'bad'); return; }
+          var rcc = q('rmCc') ? q('rmCc').value.trim() : '';
+          var badAddr = function (txt2) {
+            return txt2.split(/[,;\s]+/).filter(function (a) {
+              return a && !/^[^\s@,;<>()"]+@[^\s@,;<>()"]+\.[A-Za-z]{2,}$/.test(a);
+            });
+          };
+          var badTo = badAddr(rto), badCc = badAddr(rcc);
+          if (badTo.length) { toast('Send to: not a valid address: ' + badTo.join(', '), 'bad'); return; }
+          if (badCc.length) { toast('CC: not a valid address: ' + badCc.join(', '), 'bad'); return; }
           var rday = actEl.getAttribute('data-day');
           // Close and repaint before sending, for the same reason as confirmsettle below:
           // a dialogue left on screen invites a second click, and here that would send
           // eNovate a duplicate approval sheet.
           S.modal = null;
-          S.sending = { eb: 'Sending \u00b7 ' + rday, to: rto,
+          S.sending = { eb: 'Sending \u00b7 ' + rday, to: rto + (rcc ? '  \u00b7  cc ' + rcc : ''),
             note: 'Building the workbook and emailing it.' };
           S.busy = true;
           render();
-          act('apiEmailRemittance', [rday, rto, opts()]);
+          var ro = opts();
+          ro.cc = rcc;   // v26.29: '' means no CC (and clears the remembered one)
+          act('apiEmailRemittance', [rday, rto, ro]);
           return;
         }
         /*
