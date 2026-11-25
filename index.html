@@ -285,7 +285,13 @@ window.TAXI_CFG = {
 
 <script>
 /* =====================================================================================
- * TAXI SHARM — SETTLEMENT PORTAL  ·  v26.27  (needs engine v25.30)
+ * TAXI SHARM — SETTLEMENT PORTAL  ·  v26.28  (needs engine v25.31)
+ *
+ *  (v26.28) MANUAL TOP-UP on Payment Links, beside Import: a date, a driver from the book and
+ *  the link amount (fee inside, as always). The box works the fee out for the date (2.00 from
+ *  12 Oct: 0.75 Zed's + 0.75 eNovate declared, 0.50 Zed's own), the cash and the driver's
+ *  balance after it, and can fill the amount that clears him. The engine writes it to
+ *  Payments as a Paid link (apiAddManualTopUp) and refuses a repeat unless confirmed.
  *
  *  (v26.27) Trips and Payment Links have a Driver ID column too. "Owed altogether" (debt +
  *  Remaining) is hidden with the Remaining Amount — without it, it repeats the debt.
@@ -560,7 +566,8 @@ window.TAXI_CFG = {
     through.
   */
   var WRITE_TIMEOUT = 180000;
-  var SLOW_CALLS = { apiSettleNow: 1, apiAddTrips: 1, apiAddLinks: 1, apiEmailRemittance: 1,
+  var SLOW_CALLS = { apiSettleNow: 1, apiAddTrips: 1, apiAddLinks: 1, apiAddManualTopUp: 1,
+    apiEmailRemittance: 1,
     apiConfirmDeposits: 1, apiUnlogTransfer: 1, apiSetTripDispute: 1, apiRecalc: 1,
     apiCreateUser: 1, apiSetUserStatus: 1, apiResetPassword: 1,
     /* v26.13: a sign-in on an older account re-hashes its password once (see the engine),
@@ -1091,6 +1098,7 @@ window.TAXI_CFG = {
   ].join('');
 
   var ICONS = {
+    plus: '<path d="M8 3.2v9.6M3.2 8h9.6"/>',
     today: '<path d="M2 8h3l1.6-3.4 2.8 6.8L11 8h3"/>',
     revenue: '<path d="M2.2 13.6h11.6"/><rect x="3" y="8.4" width="2.4" height="4.2" rx=".7"/><rect x="6.8" y="5.2" width="2.4" height="7.4" rx=".7"/><rect x="10.6" y="2.6" width="2.4" height="10" rx=".7"/>',
     history: '<circle cx="8" cy="8" r="6.1"/><path d="M8 4.6V8l2.6 1.6"/>',
@@ -2034,6 +2042,11 @@ window.TAXI_CFG = {
         (S.impBusy || S.acting ? ' disabled' : '') + '>' +
         ic('imp') + (S.impBusy ? 'Reading\u2026' : 'Import a file') + '</button>';
     }
+    /* v26.28: one link typed by hand, for a payment that is not in a Paymob file. */
+    if (p.k === 'links' && canWrite()) {
+      h += '<button class="btn btn-ghost" data-act="topup"' +
+        (S.impBusy || S.acting ? ' disabled' : '') + '>' + ic('plus') + 'Manual top-up</button>';
+    }
     h += '<button class="btn btn-accent" data-act="export">' + ic('exp') + 'Export</button>';
     return h;
   }
@@ -2654,6 +2667,128 @@ window.TAXI_CFG = {
   /* The confirmation boxes. Their figures come from apiPreviewSettlement, i.e. from the
      live model, not from whatever this screen last rendered — the screen can be a minute
      stale and the money cannot. */
+  /* ==================================================================== MANUAL TOP-UP
+    (v26.28) One payment link typed by hand. The amount is the LINK AMOUNT with the fee
+    inside, exactly like column D of Payments, so the box works out of it: the fee for that
+    date, what is left as cash, and where the driver stands after. Nothing here decides
+    money — the engine re-does all of it and its answer is what is written.
+  */
+  function topupDrivers() {
+    var list = ((S.data && S.data.drivers) || []).slice();
+    list.sort(function (a, b) {
+      return String(a.name || '').localeCompare(String(b.name || '')) ||
+        String(a.id).localeCompare(String(b.id));
+    });
+    return list;
+  }
+  function topupDriver(id) {
+    var l = (S.data && S.data.drivers) || [];
+    for (var i = 0; i < l.length; i++) if (String(l[i].id) === String(id)) return l[i];
+    return null;
+  }
+  function topupMath(f) {
+    var st = settings();
+    var day = f.date || iso(new Date());
+    var fee = toP(feeOn(day));
+    var decl = toP(st.linkFeeDeclared !== undefined ? st.linkFeeDeclared : linkFee());
+    if (decl > fee) decl = fee;
+    var extra = fee - decl;
+    var eHalf = toP(st.enovLinkFee !== undefined ? st.enovLinkFee : egp(decl) / 2);
+    if (eHalf > decl) eHalf = decl;
+    var amt = String(f.amount || '').trim() === '' ? null : Number(f.amount);
+    var d = topupDriver(f.driver);
+    var owed = d ? toP(Number(d.owedTotal !== undefined ? d.owedTotal : d.outstanding) || 0) : 0;
+    var r = { fee: fee, decl: decl, extra: extra, eFee: eHalf, zFee: decl - eHalf, amt: amt,
+      driver: d, owed: owed, clear: owed > 0 ? owed + fee : 0, err: '' };
+    if (amt !== null) {
+      if (!isFinite(amt) || amt <= 0) r.err = 'Type the link amount.';
+      else if (Math.abs(amt * 100 - Math.round(amt * 100)) > 1e-6) r.err = 'Two decimals at most.';
+      else if (toP(amt) <= fee) r.err = fmt(amt) + ' is not above the ' + fmt(egp(fee)) +
+        ' link fee, so it carries no cash for the driver.';
+      else { r.cash = toP(amt) - fee; r.after = owed - r.cash; }
+    }
+    return r;
+  }
+  function topupCalcHtml(f) {
+    var r = topupMath(f);
+    var ln = function (k, v, cls) {
+      return '<div class="ln' + (cls ? ' ' + cls : '') + '"><span class="k">' + k +
+        '</span><span class="v">' + v + '</span></div>';
+    };
+    var h = '';
+    if (r.driver) {
+      h += ln(bdi(r.driver.name) + ' owes now', fmt(egp(r.owed)));
+    }
+    h += ln('Link fee inside the amount' + (f.date ? ' · ' + esc(f.date) : ''), fmt(egp(r.fee)));
+    h += ln('· Zed’s half of the declared ' + fmt(egp(r.decl)), fmt(egp(r.zFee)));
+    h += ln('· eNovate half of the declared ' + fmt(egp(r.decl)), fmt(egp(r.eFee)));
+    if (r.extra > 0) h += ln('· Zed’s own (not declared to eNovate)', fmt(egp(r.extra)));
+    if (r.err) {
+      h += '<div class="alert" style="margin-top:10px">' + esc(r.err) + '</div>';
+    } else if (r.cash !== undefined) {
+      h += ln('CASH AGAINST THE DRIVER', fmt(egp(r.cash)), 'key');
+      if (r.driver) {
+        h += r.after > 0
+          ? ln('He still owes after it', fmt(egp(r.after)))
+          : r.after < 0
+            ? ln('Held as his credit', fmt(egp(-r.after)), 'chg')
+            : ln('His balance after it', 'cleared');
+      }
+    }
+    return h;
+  }
+  function topupModal(v) {
+    var f = v.form || {};
+    var r = topupMath(f);
+    var today = iso(new Date());
+    var sel = 'height:37px;border:1px solid ' + C.line + ';border-radius:9px;padding:0 10px;' +
+      'font-size:13.5px;font-family:inherit;width:100%;max-width:100%;background:#FFF';
+    var inp = 'width:100%;box-sizing:border-box';
+    var drvOpts = topupDrivers().map(function (d) {
+      var owed = Number(d.owedTotal !== undefined ? d.owedTotal : d.outstanding) || 0;
+      return '<option value="' + esc(d.id) + '"' + (String(f.driver) === String(d.id) ? ' selected' : '') +
+        '>' + esc(d.name) + ' · #' + esc(d.id) + (owed > 0 ? ' · owes ' + fmt(owed) : '') +
+        '</option>';
+    }).join('');
+    return '<div class="veil" id="veil"><div class="modal" style="max-width:460px">' +
+      '<div class="mh"><div class="eb">Payment Links · manual top-up</div>' +
+      '<div style="font-size:19px;font-weight:600;margin-top:6px">Record a payment link by hand</div></div>' +
+      '<div class="mb">' +
+      '<div class="fld" style="margin-bottom:12px"><label>Date paid</label>' +
+      '<input id="tuDate" data-tu="date" type="date" style="' + inp + '" max="' + today +
+      '" value="' + esc(f.date || today) + '"></div>' +
+      '<div class="fld" style="margin-bottom:12px"><label>Driver</label>' +
+      '<select id="tuDriver" data-tu="driver" style="' + sel + '">' +
+      '<option value="">— pick a driver —</option>' + drvOpts + '</select></div>' +
+      '<div class="fld" style="margin-bottom:6px"><label>Link amount (EGP) · fee inside</label>' +
+      '<input id="tuAmt" data-tu="amount" type="text" inputmode="decimal" autocomplete="off" style="' +
+      inp + '" placeholder="e.g. ' + fmt(egp((r.clear || 20000 + r.fee))).replace(/,/g, '') +
+      '" value="' + esc(f.amount || '') + '"></div>' +
+      '<div style="margin-bottom:12px"><button class="btn btn-ghost" data-act="topupfill"' +
+      (r.clear > 0 ? '' : ' disabled') + ' style="height:30px;font-size:12px">' +
+      (r.clear > 0 ? 'Fill ' + fmt(egp(r.clear)) + ' — his whole balance + the fee'
+        : 'Pick a driver who owes to fill his balance') + '</button></div>' +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:4px">' +
+      '<div class="fld" style="flex:1 1 150px;min-width:0"><label>Paymob reference · optional</label>' +
+      '<input id="tuRef" data-tu="ref" type="text" maxlength="80" style="' + inp +
+      '" value="' + esc(f.ref || '') + '"></div>' +
+      '<div class="fld" style="flex:1 1 150px;min-width:0"><label>Note · optional</label>' +
+      '<input id="tuNote" data-tu="note" type="text" maxlength="200" style="' + inp +
+      '" value="' + esc(f.note || '') + '"></div></div>' +
+      '<div id="tuCalc" style="margin-top:10px">' + topupCalcHtml(f) + '</div>' +
+      (v.err ? '<div class="alert" style="margin-top:12px">' + esc(v.err) + '</div>' : '') +
+      (v.dup ? '<div class="alert warn" style="margin-top:12px">' + esc(v.dup) + '</div>' : '') +
+      '<p class="note">' + ic('info') + '<span>Saved to Payments as a <b>Paid</b> link with ' +
+      'its own ID (MAN-…). It is matched to his oldest open trips first and lands in the ' +
+      'bank on the next working day, like any Paymob link.</span></p></div>' +
+      '<div class="mf" style="position:sticky;bottom:0;background:#FFF;border-top:1px solid ' +
+      C.line + '"><button class="btn btn-ghost" data-act="closemodal">Cancel</button>' +
+      '<button class="btn btn-accent" data-act="topupsave"' + (v.dup ? ' data-confirm="1"' : '') +
+      (S.acting ? ' disabled' : '') + '>' + ic('tick') +
+      (v.dup ? 'Yes, it is a second payment — save' : 'Save the top-up') + '</button></div>' +
+      '</div></div>';
+  }
+
   function modalHtml() {
     /*
       A PRESS HAS TO LOOK LIKE A PRESS.
@@ -2692,6 +2827,7 @@ window.TAXI_CFG = {
     if (S.imp) return importModal();
     var v = S.modal;
     if (!v) return '';
+    if (v.kind === 'topup') return topupModal(v);
 
     /* Sending is its own small dialog rather than a one-click button, because the two
        things most often needed are the two a button cannot do: send it again when it did
@@ -3247,7 +3383,7 @@ window.TAXI_CFG = {
   function pgLinks(d) {
     if (!d.payments || !d.payments.length) {
       return empty('Payment links', 'No paid link in this range. Use Import a file in the ' +
-        'header to bring links in from an .xlsx or .csv.');
+        'header to bring links in from an .xlsx or .csv, or Manual top-up for one payment.');
     }
     var t = { link: 0, cash: 0, rem: 0, z: 0, e: 0, c: 0 };
     var rows = d.payments.map(function (l) {
@@ -4959,6 +5095,7 @@ window.TAXI_CFG = {
     egp: egp, parseTrips: parseTrips, parseLinks: parseLinks, readWorkbook: readWorkbook,
     depCheck: depCheck, fmt: fmt, hideRemaining: hideRemaining,
     modalHtml: modalHtml, hardNote: hardNote, panel: panel, empty: empty,
+    topupCalcHtml: topupCalcHtml, topupMath: topupMath,
     brandWord: brandWord };
 })();
 </script>
@@ -5535,12 +5672,21 @@ window.TAXI_CFG = {
       if (d.action && !d.action.ok) S.justSettled = '';
       // What was typed is on the sheet now; from here the boxes show the sheet's figures.
       if (fn === 'apiConfirmDeposits') S.typed = {};
+      /* v26.28: a refused top-up comes back to its box with what was typed, so a duplicate
+         can be confirmed and a typo fixed without starting again. */
+      if (fn === 'apiAddManualTopUp' && d.action && !d.action.ok && S.topupLast) {
+        S.modal = { kind: 'topup', form: S.topupLast,
+          dup: d.action.needConfirm ? d.action.message : '',
+          err: d.action.needConfirm ? '' : d.action.message };
+      }
+      if (fn === 'apiAddManualTopUp' && d.action && d.action.ok) S.topupLast = null;
       render();
       // A write moved the whole book, so every other range is now an old copy. Warm them
       // straight away rather than on the next beat, or the first page opened after a settle
       // is the one that waits.
       setTimeout(function () { prefetchTick(true); }, 150);
-      if (d.action) toast(d.action.message, d.action.ok ? 'good' : 'bad');
+      /* a top-up waiting for its duplicate to be confirmed says so in its own box */
+      if (d.action && !d.action.needConfirm) toast(d.action.message, d.action.ok ? 'good' : 'bad');
     }, function (e) {
       S.epoch++;
       S.busy = false; S.acting = false;
@@ -6464,7 +6610,7 @@ window.TAXI_CFG = {
         var WRITE_ACTIONS = { settle: 1, confirmsettle: 1, savedeps: 1, fillexpected: 1,
           remitask: 1, unlogask: 1, pmfee: 1, depfix: 1, holadd: 1, holdel: 1,
           thold: 1, impcommit: 1, import: 1, remitsend: 1, confirmunlog: 1,
-          createuser: 1, setuserstatus: 1, resetpw: 1, holsave: 1 };
+          createuser: 1, setuserstatus: 1, resetpw: 1, holsave: 1, topup: 1, topupsave: 1 };
         if (WRITE_ACTIONS[a] && !CH.canWrite()) {
           toast('Your role is read-only — ask an admin for this.', 'warn');
           return;
@@ -6812,6 +6958,42 @@ window.TAXI_CFG = {
           toast('Copied ' + cv, 'good');
           return;
         }
+        if (a === 'topup') {
+          S.modal = { kind: 'topup', form: { date: iso(new Date()),
+            driver: (S.driver && S.driver !== 'all') ? S.driver : '', amount: '', ref: '', note: '' } };
+          render();
+          setTimeout(function () { var el = root().querySelector('#tuDriver'); if (el) el.focus(); }, 30);
+          return;
+        }
+        if (a === 'topupfill') {
+          if (!S.modal || S.modal.kind !== 'topup') return;
+          var mf = CH.topupMath(S.modal.form);
+          if (mf.clear > 0) {
+            S.modal.form.amount = (mf.clear / 100).toFixed(2);
+            S.modal.dup = ''; S.modal.err = '';
+            render();
+          }
+          return;
+        }
+        if (a === 'topupsave') {
+          if (!S.modal || S.modal.kind !== 'topup' || S.acting) return;
+          var tf = S.modal.form, tm = CH.topupMath(tf);
+          var terr = !tf.driver ? 'Pick the driver.'
+            : !/^\d{4}-\d{2}-\d{2}$/.test(tf.date || '') ? 'Pick the date.'
+            : tf.date > iso(new Date()) ? 'The date has not happened yet.'
+            : tm.amt === null ? 'Type the link amount.' : tm.err;
+          if (terr) { S.modal.err = terr; S.modal.dup = ''; render(); return; }
+          var confirmDup = actEl.getAttribute('data-confirm') === '1';
+          S.topupLast = { date: tf.date, driver: tf.driver, amount: tf.amount, ref: tf.ref, note: tf.note };
+          S.modal = null;
+          S.sending = { eb: 'Manual top-up', amount: CH.fmt(tm.amt) + ' EGP',
+            note: 'Writing the link to Payments.' };
+          S.busy = true;
+          render();
+          act('apiAddManualTopUp', [{ driverId: tf.driver, date: tf.date, amount: Number(tm.amt),
+            ref: tf.ref || '', note: tf.note || '', confirmDuplicate: confirmDup }, opts()]);
+          return;
+        }
         if (a === 'closemodal') { S.modal = null; S.imp = null; render(); return; }
         if (a === 'fillexpected') {
           // Never a day that has not arrived: see the note in depositRows.
@@ -6942,6 +7124,24 @@ window.TAXI_CFG = {
     });
     el0.addEventListener('input', function (e) {
       var t = e.target;
+      /* v26.28: the manual top-up box. What is typed is kept on S.modal so a repaint keeps
+         it, and the breakdown under it is redrawn in place so the field keeps its focus. */
+      if (t.getAttribute && t.getAttribute('data-tu') && S.modal && S.modal.kind === 'topup') {
+        var tk = t.getAttribute('data-tu');
+        S.modal.form[tk] = t.value;
+        S.modal.dup = ''; S.modal.err = '';
+        if (tk === 'driver') { render(); return; }
+        var calc = root().querySelector('#tuCalc');
+        if (calc) calc.innerHTML = CH.topupCalcHtml(S.modal.form);
+        var sv = root().querySelector('[data-act="topupsave"]');
+        if (sv && sv.getAttribute('data-confirm')) {
+          sv.removeAttribute('data-confirm');
+          sv.innerHTML = sv.innerHTML.replace(/Yes, it is a second payment \u2014 save/, 'Save the top-up');
+        }
+        var al = root().querySelectorAll('#veil .alert.warn');
+        for (var ai = 0; ai < al.length; ai++) al[ai].parentNode.removeChild(al[ai]);
+        return;
+      }
       if (t.getAttribute && (t.getAttribute('data-dep') || t.getAttribute('data-fee'))) {
         S.typed[(t.getAttribute('data-dep') ? 'dep:' + t.getAttribute('data-dep')
           : 'fee:' + t.getAttribute('data-fee'))] = t.value;
