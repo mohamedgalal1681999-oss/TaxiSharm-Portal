@@ -285,7 +285,14 @@ window.TAXI_CFG = {
 
 <script>
 /* =====================================================================================
- * TAXI SHARM — SETTLEMENT PORTAL  ·  v26.29  (needs engine v25.32)
+ * TAXI SHARM — SETTLEMENT PORTAL  ·  v26.30  (needs engine v25.32)
+ *
+ *  (v26.30) REVENUE CARDS READ AS TWO SUMS. The six loose cards were figures from different
+ *  stories side by side. Now: eNovate's line (collected − Zed's commission = their share,
+ *  + their half of the link fees = owed, − ACH = transferred, or what is still to send) and
+ *  Zed's line (commission + our link fees = gross, − Paymob = net), each card saying where
+ *  its number comes from. The 0.50 of the link fee that is ours is named only to owner and
+ *  admin; a viewer sees our link fees as one figure.
  *
  *  (v26.29) OPTIONAL CC on the eNovate email (approval request and advice note). The box
  *  has a CC line under Send to; blank sends no CC. It is checked before sending and the
@@ -787,6 +794,18 @@ window.TAXI_CFG = {
     '.tp .strip .n{font-size:10.5px;color:var(--muted);margin-top:2px;align-self:start}',
     '.tp .strip>div.chg{background:var(--change-pale)}',
     '.tp .strip>div.chg .v{color:var(--change)}',
+    /* v26.30: the Revenue page's two sums. Each card carries its operator, totals are tinted. */
+    '.tp .flowhd{margin:0 2px 8px}',
+    '.tp .flowhd .t{font-size:13px;font-weight:700;color:var(--ink)}',
+    '.tp .flowhd .s{font-size:11.5px;color:var(--muted);margin-top:2px;line-height:1.45}',
+    '.tp .strip.flow{margin-bottom:18px;grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}',
+    '.tp .strip.flow .op{display:inline-block;min-width:13px;font-size:12px;font-weight:700;',
+    'color:var(--teal-deep);letter-spacing:0}',
+    '.tp .strip.flow>div.tot{background:var(--teal-pale)}',
+    '.tp .strip.flow>div.tot .v{color:var(--teal-deep)}',
+    '.tp .strip.flow>div.neg .v{color:var(--bad)}',
+    '@media (max-width:640px){.tp .strip.flow{grid-template-columns:1fr 1fr}',
+    '.tp .strip.flow>div{border-bottom:1px solid var(--line)}}',
     '@supports not (grid-template-rows:subgrid){',
     '.tp .strip>div{display:block}',
     '.tp .strip .l{min-height:2.7em}',
@@ -2178,6 +2197,18 @@ window.TAXI_CFG = {
   function th(label, right) {
     return '<th class="s' + (right ? ' right' : '') + '" data-sort="1">' + label + '</th>';
   }
+  /* v26.30: a strip that reads as a sum, left to right. step = {op, l, v, n, tot, neg}. */
+  function flowStrip(title, sub, steps) {
+    return '<div class="flowhd"><div class="t">' + esc(title) + '</div>' +
+      (sub ? '<div class="s">' + sub + '</div>' : '') + '</div>' +
+      '<div class="strip flow">' + steps.map(function (c) {
+        var cls = (c.tot ? 'tot' : '') + (c.neg ? ' neg' : '');
+        return '<div' + (cls ? ' class="' + cls.trim() + '"' : '') + '><div class="l">' +
+          (c.op ? '<span class="op">' + esc(c.op) + '</span>' : '') + esc(c.l) +
+          '</div><div class="v num">' + c.v + '</div><div class="n">' + esc(c.n || '') +
+          '</div></div>';
+      }).join('') + '</div>';
+  }
   function strip(cards) {
     return '<div class="strip">' + cards.map(function (c) {
       return '<div' + (c[3] ? ' class="chg"' : '') + '><div class="l">' + esc(c[0]) +
@@ -3158,10 +3189,13 @@ window.TAXI_CFG = {
             '<td class="right num" style="font-weight:600;color:' + C.tealDeep + '">' +
             fmt(r[3]) + '</td></tr>';
         }).join('') + '</tbody></table></div>' +
-      hardNote('The fee is <b>inside</b> the link amount support sends, not added to it. ' +
-        'From 12 Oct 2026 it is <b>2.00</b>: the declared 1.50, split 0.75 / 0.75 with ' +
-        'eNovate, plus 0.50 that is Zed\u2019s own. A link of ' + fmt(202) + ' carries ' +
-        fmt(200) + ' of cash. Links sent before keep their 1.50.'));
+      (canWrite()
+        ? hardNote('The fee is <b>inside</b> the link amount support sends, not added to it. ' +
+          'From 12 Oct 2026 it is <b>2.00</b>: the declared 1.50, split 0.75 / 0.75 with ' +
+          'eNovate, plus 0.50 that is Zed\u2019s own. A link of ' + fmt(202) + ' carries ' +
+          fmt(200) + ' of cash. Links sent before keep their 1.50.')
+        : hardNote('The fee is <b>inside</b> the link amount support sends, not added to it, ' +
+          'and eNovate\u2019s half of it goes out with their transfer.')));
 
     /*
       ZED'S REVENUE, LINE BY LINE.  (v26.18)  What Zed's earns, then what Paymob and the bank
@@ -3179,6 +3213,10 @@ window.TAXI_CFG = {
       ['\u2212 Paymob payout fee', -Number(kr.paymobPayout || 0), '3.00 a payout, from 12 Oct', 0],
       ['\u2212 Other Paymob deductions', -Number(kr.paymobFees || 0), 'typed on Settle', 0],
       ['ZED\u2019S NET REVENUE', kr.zedsGrand, '', 2]];
+    /* v26.30: the 0.50 is named to owner and admin only; anyone else sees one link-fee line. */
+    if (!canWrite()) {
+      revLines.splice(1, 2, ['+ Link fees: ours', kr.zedsFees, 'our part of the link fees', 0]);
+    }
     var bank = panel('Zed\u2019s revenue \u2014 how it adds up',
       '<div class="scroll"><table class="data"><tbody>' +
       revLines.map(function (r) {
@@ -3192,13 +3230,59 @@ window.TAXI_CFG = {
       }).join('') + '</tbody></table></div>');
 
     var k = K(), p2p = pool();
-    var cards = [["Zed's commission", fmt(k.zedsRel), 'on collected debt', 0],
-      ['Link fees \u00b7 ours', fmt(k.zedsFees), 'declared half + our 0.50', 0],
-      ['Paymob & bank costs', fmt(Number(k.paymobVat || 0) + Number(k.paymobPayout || 0) +
-        Number(k.paymobFees || 0)), 'VAT, payout fee, deductions', 0],
-      ["ZED'S NET REVENUE", fmt(k.zedsGrand), 'after Paymob, in this range', 0],
-      ['eNovate entitlement', fmt(k.enovEnt), 'from landed cash', 0],
-      ['Transferred', fmt(k.transferred), 'net to eNovate', 0]];
+    /*
+      THE CARDS AS TWO SUMS.  (v26.30)  Every figure here is money COLLECTED in the range —
+      paid off by drivers on the links — never what the trips earned (that is the table
+      below, and it is only owed until the driver pays). Each line reads left to right and
+      adds up, so nothing has to be taken on trust.
+    */
+    var N = function (x) { return Math.round((Number(x) || 0) * 100) / 100; };
+    var collectedP = N(k.matched), zedsP = N(k.zedsRel), enovShare = N(k.enovRel);
+    var enovFee = N(k.enovFees), owed = N(k.enovEnt), sent = N(k.transferred), ach = N(k.ach);
+    var rest = N(owed - sent - ach);
+    var enovSteps = [
+      { l: 'Collected from drivers', v: fmt(collectedP), n: 'commission, fees & VAT paid on the links' },
+      { op: '\u2212', l: 'Zed\u2019s commission', v: fmt(zedsP), n: 'our 35% of the eNovate slice' },
+      { op: '=', l: 'eNovate\u2019s share', v: fmt(enovShare), n: 'their own + SSG + Traffic' },
+      { op: '+', l: 'Their half of link fees', v: fmt(enovFee), n: '0.75 on each link' },
+      { op: '=', l: 'eNovate is owed', v: fmt(owed), n: 'from cash that has landed', tot: 1 }];
+    if (Math.abs(rest) < 0.005) {
+      enovSteps.push({ op: '\u2212', l: 'Bank charge (ACH)', v: fmt(ach),
+        n: '50.00 on each transfer' });
+      enovSteps.push({ op: '=', l: 'Transferred', v: fmt(sent),
+        n: int(k.transfers || 0) + ' transfer(s), all sent', tot: 1 });
+    } else {
+      if (N(sent + ach) > 0) enovSteps.push({ op: '\u2212', l: 'Already sent', v: fmt(N(sent + ach)),
+        n: fmt(sent) + ' wired + ' + fmt(ach) + ' ACH' });
+      enovSteps.push({ op: '=', l: 'Not sent yet', v: fmt(rest),
+        n: Number(k.dueNet) > 0 ? 'ready now: ' + fmt(k.dueNet) + ' after the 50.00 ACH'
+          : 'goes with the next transfer', tot: 1 });
+    }
+    var feesOurs = N(k.zedsFees), margin = k.zedsAchMargin === null ? 0 : N(k.zedsAchMargin);
+    var pmCost = N(Number(k.paymobVat || 0) + Number(k.paymobPayout || 0) + Number(k.paymobFees || 0));
+    var net = N(k.zedsGrand);
+    var zedSteps = [
+      { l: 'Zed\u2019s commission', v: fmt(zedsP), n: fmt(collectedP) + ' collected \u2212 ' +
+        fmt(enovShare) + ' eNovate' },
+      { op: '+', l: 'Our link fees', v: fmt(feesOurs), n: canWrite()
+        ? fmt(k.zedsFeesDeclared) + ' declared half + ' + fmt(k.zedsFeesUndeclared) + ' ours'
+        : 'our part of the link fees' }];
+    if (Math.abs(margin) >= 0.005) {
+      zedSteps.push({ op: '+', l: 'ACH margin', v: fmtN(margin), n: 'charged minus what the bank took' });
+    }
+    zedSteps.push({ op: '=', l: 'Zed\u2019s gross revenue', v: fmt(N(k.zedsGross)), n: 'before Paymob', tot: 1 });
+    zedSteps.push({ op: '\u2212', l: 'Paymob costs', v: fmt(pmCost), n: 'VAT ' + fmt(k.paymobVat || 0) +
+      ' \u00b7 payout ' + fmt(k.paymobPayout || 0) + ' \u00b7 deductions ' + fmt(k.paymobFees || 0) });
+    zedSteps.push({ op: '=', l: 'Zed\u2019s net revenue', v: fmt(net),
+      n: net < 0 ? 'Paymob took more than we earned here' : 'what we keep', tot: 1, neg: net < 0 });
+    var cardsHtml =
+      flowStrip('eNovate \u2014 what they are owed and what was sent',
+        'Money <b>collected</b> from drivers in this range, not what the trips earned (' +
+        fmt(k.debt) + ' in the table below is owed only until the driver pays).', enovSteps) +
+      flowStrip('Zed\u2019s \u2014 what we earned and what we keep',
+        'Paymob\u2019s costs are ours alone; they never touch eNovate\u2019s figures above.' +
+        (net < 0 ? ' The net is negative because the Paymob deductions recorded in this ' +
+          'range (' + fmt(pmCost) + ') are larger than what was earned in it.' : ''), zedSteps);
 
     var inAcct = panel('Sitting in the account right now',
       '<div class="scroll"><table class="data"><tbody>' +
@@ -3220,7 +3304,7 @@ window.TAXI_CFG = {
         'liability. Settle it on <a class="lk" data-go="today" style="color:' + C.tealDeep +
         ';font-weight:600">the Settle page</a>.'));
 
-    return strip(cards) + earned + collected +
+    return cardsHtml + earned + collected +
       '<div class="g2">' + inAcct + bank + '</div>';
   }
 
@@ -3750,8 +3834,8 @@ window.TAXI_CFG = {
       'data-v="meter">Meter fare</button>' +
       '<button class="chip' + (S.calcMode === 'km' ? ' on' : '') + '" data-act="calcmode" ' +
       'data-v="km">Distance</button></div>' +
-      (S.calcMode === 'km' ? hardNote('Meter tariff: <b>' + fmt(st.meterOpen || 29) +
-        '</b> on the clock before the car moves, plus <b>' + fmt(st.meterKm || 14) +
+      (S.calcMode === 'km' ? hardNote('Meter tariff: <b>' + fmt(st.meterOpen || 32) +
+        '</b> on the clock before the car moves, plus <b>' + fmt(st.meterKm || 15.5) +
         '</b> a kilometre. Both are on Control &amp; Checks. This is a calculator only — no ' +
         'settlement is ever worked out from a distance.') : '') +
       hardNote('Rates in force from <b>' + esc(m.effectiveFrom) + '</b>: commission ' +
@@ -3776,7 +3860,7 @@ window.TAXI_CFG = {
     var trips = Math.ceil(block / egp(p.debtP));
 
     var kmNote = (S.calc.km !== undefined && S.calc.km !== null)
-      ? fmt(st.meterOpen || 29) + ' + ' + fmt(st.meterKm || 14) + ' \u00d7 ' + S.calc.km +
+      ? fmt(st.meterOpen || 32) + ' + ' + fmt(st.meterKm || 15.5) + ' \u00d7 ' + S.calc.km +
         ' km = ' + fmt(egp(p.meterP)) + ' on the meter'
       : '';
 
@@ -6952,7 +7036,7 @@ window.TAXI_CFG = {
           if (S.calcMode === 'km') {
             // fare from distance: flagfall + rate x km, then the ordinary chain runs on it
             kmUsed = v;
-            meterEq = Number(stg.meterOpen || 29) + Number(stg.meterKm || 14) * v;
+            meterEq = Number(stg.meterOpen || 32) + Number(stg.meterKm || 15.5) * v;
           }
           var total = S.calcMode === 'total' ? v
             : CH.riderFromMeter(meterEq !== null ? meterEq : v, rr);
