@@ -285,7 +285,12 @@ window.TAXI_CFG = {
 
 <script>
 /* =====================================================================================
- * TAXI SHARM — SETTLEMENT PORTAL  ·  v26.30  (needs engine v25.32)
+ * TAXI SHARM — SETTLEMENT PORTAL  ·  v26.31  (needs engine v25.33)
+ *
+ *  (v26.31) AN EARLY DEPOSIT CAN BE SAVED. The deposit box of a day after today is open
+ *  again (v26.20 shut it): when Paymob pays out before the expected date, type what the
+ *  statement shows and Save. The row still says which day it was expected, and Fill with
+ *  expected still leaves those rows blank, so an early figure is always typed by hand.
  *
  *  (v26.30) REVENUE CARDS READ AS TWO SUMS. The six loose cards were figures from different
  *  stories side by side. Now: eNovate's line (collected − Zed's commission = their share,
@@ -2640,8 +2645,9 @@ window.TAXI_CFG = {
         '</span><input type="number" step="0.01" inputmode="decimal"' +
         /* A day that has not come yet cannot have a deposit: the box is shut, and says when
            it opens, instead of taking a figure that Save then refuses. (v26.20) */
-        (future ? ' readonly disabled title="Opens on ' + esc(dow(r.date) + ' ' + dm(r.date)) +
-          ' \u2014 the money is not in the bank before then"' : (canWrite() ? '' : ' readonly')) + ' data-dep="' +
+        /* v26.31: open again — an early payout is real money. Only the hint changes. */
+        (canWrite() ? (future ? ' title="Expected ' + esc(dow(r.date) + ' ' + dm(r.date)) +
+          ' \u2014 type it only if the statement already shows it"' : '') : ' readonly') + ' data-dep="' +
         esc(r.date) + '" placeholder="' + fmt(land) + '" value="' +
         (tDep !== undefined ? esc(tDep) : (r.current ? Number(r.current).toFixed(2) : '')) + '">' +
         /* What Paymob kept back from this payout, if it did — its 125.00 half-month charge.
@@ -2652,7 +2658,8 @@ window.TAXI_CFG = {
         '(the VAT and the 3.00 are already counted) \u2014 Zed\u2019s cost" style="width:110px;margin-left:6px" value="' +
         (tFee !== undefined ? esc(tFee) : (Number(r.fee) > 0 ? Number(r.fee).toFixed(2) : '')) + '">' : '') +
         '<span class="xp">' + (future
-          ? '<b style="color:' + C.warn + '">not until ' + esc(dow(r.date)) + '</b> \u00b7 '
+          ? '<b style="color:' + C.warn + '">expected ' + esc(dow(r.date)) +
+            ' \u2014 type it if it landed early</b> \u00b7 '
           : '') + '<span class="depchk">' + depCheck(r.current, r.fee, r.expected,
           Number(r.vatKept || 0) + Number(r.payout || 0)) + '</span>' +
         '<span class="depland">should land <b>' + fmt(land) + '</b>' +
@@ -7112,8 +7119,8 @@ window.TAXI_CFG = {
           }
           toast(filled + ' day(s) filled with the expected figures \u2014 check them ' +
             'against the statement before saving.' +
-            (skipped ? ' ' + skipped + ' day(s) left blank: their money has not reached the ' +
-              'bank yet.' : ''), 'warn');
+            (skipped ? ' ' + skipped + ' day(s) after today left blank: if one already ' +
+              'landed early, type its figure from the statement.' : ''), 'warn');
           return;
         }
         if (a === 'depfix') {
